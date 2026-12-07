@@ -7,9 +7,16 @@
 --   summary.lua  `return {...}`: loadable with loadfile or tab.load-style dofile
 --   notes.txt    optional free text
 
+local metrics = include and include('lib/metrics') or require('lib.metrics')
+
 local M = {}
 
-M.FORMAT = 1
+-- 1: first format
+-- 2: click metrics (clicks, clean, bad_net, worst) in every layer's metrics
+-- 3: counted turns are full turns (steps_per_turn, expected from earlier
+--    phases) instead of D detents (steps_per_detent); older count phases
+--    keep their stored numbers
+M.FORMAT = 3
 
 M.fs = {
   mkdir = function(path) os.execute('mkdir -p "' .. path .. '"') end,
@@ -114,10 +121,33 @@ M.defaults = {
   order = {},
 }
 
+--- Format 1 -> 2: recompute each phase's metrics from events.csv (adds the
+-- click metrics) and redo the verdicts with the current rules. Derived
+-- numbers (steps per detent, latency, drops) are kept.
+local function from_events(s, dir)
+  local ev = M.load_events(dir)
+  if not ev then return end
+  local bounce_us = (s.meta.bounce_ms or 10) * 1000
+  for tag, p in pairs(s.phases) do
+    for layer in pairs(p.layers or {}) do
+      local list = ev[layer] and ev[layer][tag] or {}
+      p.layers[layer] = metrics.compute(list, bounce_us, s.meta.n_knobs)
+    end
+    local measured = p.layers and (p.layers.kernel or p.layers.norns)
+    if measured and p.kind then
+      p.verdict = metrics.verdict(p.kind, p.knob, measured, p.derived or {})
+    end
+  end
+  s.meta.migrated = 'format 1 to 2 from events.csv'
+end
+
 --- Bring a loaded summary up to the current format.
-function M.upgrade(s)
+-- @param dir the session directory, for migrations that need events.csv
+function M.upgrade(s, dir)
+  local loaded = type(s) == 'table' and s.meta and s.meta.format
   s = fill(type(s) == 'table' and s or {}, M.defaults)
-  -- format 1 is the first; later formats add migrations here
+  if loaded and loaded < 2 and dir then from_events(s, dir) end
+  s.meta.format = M.FORMAT
   return s
 end
 
@@ -142,7 +172,7 @@ function M.load_summary(dir)
   if not chunk then return nil end
   local ok, s = pcall(chunk)
   if not ok or type(s) ~= 'table' then return nil end
-  return M.upgrade(s)
+  return M.upgrade(s, dir)
 end
 
 -- ---------------------------------------------------------------- session

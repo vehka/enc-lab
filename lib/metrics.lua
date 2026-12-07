@@ -11,7 +11,9 @@ local M = {}
 M.thresholds = {
   idle_steps = 0,      -- any step with hands off = drift
   touch_steps = 0,     -- steps while resting a finger without turning
-  count_error = 0,     -- |missed or extra steps| in a counted turn
+  count_error = 2,     -- ccw vs cw full turn: |difference| in steps (lining up the mark)
+  fcount_error_min = 2,      -- fast count: allowed |error| in steps ...
+  fcount_error_ratio = 0.05, -- ... or this share of the expected steps, if larger
   count_wrong = 0,     -- wrong-direction steps in a counted turn
   slow_rev = 0,        -- reversals while turning slowly one way
   fast_rev = 0,        -- reversals faster than bounce_ms
@@ -22,6 +24,12 @@ M.thresholds = {
   -- a hand changing grip (about every half turn) often nudges the knob back.
   -- Those steps are reported but don't fail a counted turn.
   pause_ms = 150,
+  -- clicks: one click is the knob passing one detent. The events of one
+  -- click (the real step plus any contact chatter) come in a burst; a quiet
+  -- gap of at least click_gap_ms separates two clicks.
+  click_gap_ms = 2,
+  clean_fail = 0.90,   -- fast spin: fewer than 90% clean clicks = BOUNCE
+  clean_warn = 0.99,   -- fewer than 99% = warn
 }
 
 -- gap histogram bucket upper bounds, milliseconds (last bucket is open)
@@ -36,6 +44,9 @@ local function new_knob()
     rev = 0, fast_rev = 0, paused_rev = 0, min_gap_us = nil, hist = hist,
     -- steps in runs that began after a pause (or at the phase start), by direction
     regrip_plus = 0, regrip_minus = 0,
+    -- clicks (bursts): count, clean = exactly one event, bad_net = |net| ~= 1,
+    -- worst = most events in one click
+    clicks = 0, clean = 0, bad_net = 0, worst = 0,
     first_t = nil, last_t = nil,
   }
 end
@@ -54,11 +65,19 @@ end
 -- @param n_knobs knobs to report even if silent
 -- @param pause_us gap that makes the next run a regrip (default from thresholds)
 -- @return table knob -> metrics
-function M.compute(events, bounce_us, n_knobs, pause_us)
+function M.compute(events, bounce_us, n_knobs, pause_us, click_gap_us)
   pause_us = pause_us or M.thresholds.pause_ms * 1000
+  click_gap_us = click_gap_us or M.thresholds.click_gap_ms * 1000
   local out = {}
   local last_dir = {}
   local regrip = {} -- knob -> current run started after a pause
+  local burst = {}  -- knob -> {n = events, net = steps} of the current click
+  local function close_click(m, b)
+    m.clicks = m.clicks + 1
+    if b.n == 1 then m.clean = m.clean + 1 end
+    if math.abs(b.net) ~= 1 then m.bad_net = m.bad_net + 1 end
+    if b.n > m.worst then m.worst = b.n end
+  end
   for k = 1, (n_knobs or 0) do out[k] = new_knob() end
   for _, e in ipairs(events) do
     local m = out[e.k]
@@ -71,6 +90,10 @@ function M.compute(events, bounce_us, n_knobs, pause_us)
       if m.min_gap_us == nil or gap < m.min_gap_us then m.min_gap_us = gap end
       local b = bucket(gap)
       m.hist[b] = m.hist[b] + 1
+      if gap >= click_gap_us then
+        close_click(m, burst[e.k])
+        burst[e.k] = nil
+      end
       if last_dir[e.k] ~= d then
         m.rev = m.rev + 1
         if gap < bounce_us then m.fast_rev = m.fast_rev + 1 end
@@ -84,12 +107,31 @@ function M.compute(events, bounce_us, n_knobs, pause_us)
       else m.regrip_minus = m.regrip_minus - e.v end
     end
     m.events = m.events + 1
+    local b = burst[e.k]
+    if not b then b = {n = 0, net = 0}; burst[e.k] = b end
+    b.n = b.n + 1
+    b.net = b.net + e.v
     m.first_t = m.first_t or e.t
     m.last_t = e.t
     last_dir[e.k] = d
   end
-  for _, m in pairs(out) do m.net = m.plus - m.minus end
+  for k, m in pairs(out) do
+    m.net = m.plus - m.minus
+    if burst[k] then close_click(m, burst[k]) end
+  end
   return out
+end
+
+--- Share of clicks that produced exactly one event (nil without clicks).
+function M.clean_ratio(m)
+  if not m or (m.clicks or 0) == 0 then return nil end
+  return m.clean / m.clicks
+end
+
+--- Events per click (nil without clicks).
+function M.events_per_click(m)
+  if not m or (m.clicks or 0) == 0 then return nil end
+  return m.events / m.clicks
 end
 
 function M.steps(m)
@@ -152,7 +194,9 @@ end
 
 --- Derived per-knob numbers for one phase.
 -- @param layers {kernel = knob->metrics or nil, norns = knob->metrics}
--- @param opts {detents = D, kind = phase kind, dir = +1/-1, lat = latency table}
+-- @param opts {detents = detents asked for, kind = phase kind, dir = +1/-1,
+--   lat = latency table, turns = full turns asked for (counted phases),
+--   expected = knob -> expected net steps (optional)}
 function M.derive(layers, opts)
   local out = {}
   local ref = layers.kernel or layers.norns or {}
@@ -161,21 +205,25 @@ function M.derive(layers, opts)
     if layers.kernel and layers.norns then
       d.drop_rate = M.drop_rate(layers.kernel[k], layers.norns[k])
     end
-    if opts.kind == 'count' and opts.detents and opts.detents > 0 then
+    if (opts.kind == 'count' or opts.kind == 'fcount') and opts.turns then
       local wrong = opts.dir > 0 and m.minus or m.plus
       local wrong_regrip = opts.dir > 0 and (m.regrip_minus or 0) or (m.regrip_plus or 0)
       -- net movement in the asked direction: a regrip backtrack that is
       -- turned forward again cancels out
       local net = m.net * opts.dir
       d.net = net
-      d.steps_per_detent = net / opts.detents
+      d.turns = opts.turns
+      d.steps_per_turn = net / opts.turns
       d.wrong = wrong                      -- all wrong-direction steps
       d.wrong_regrip = wrong_regrip        -- of those, after a pause
       d.wrong_other = wrong - wrong_regrip -- mid-motion: contact trouble
-      local nominal = math.floor(d.steps_per_detent + 0.5)
-      if nominal < 1 then nominal = 1 end
-      d.nominal = nominal
-      d.error = net - nominal * opts.detents
+      -- expected steps come from an earlier phase (ccw: the cw turn; fast
+      -- count: the slow turns), not from an assumed detent count
+      local expected = opts.expected and opts.expected[k]
+      if expected then
+        d.expected = expected
+        d.error = net - expected
+      end
     end
     if opts.lat and opts.lat[k] then
       d.lat_p50 = opts.lat[k].p50
@@ -186,14 +234,21 @@ function M.derive(layers, opts)
   return out
 end
 
-local function fmt_spd(x)
+local function fmt_num(x)
   if x == nil then return '-' end
   if math.abs(x - math.floor(x + 0.5)) < 0.005 then
     return string.format('%d', math.floor(x + 0.5))
   end
   return string.format('%.2f', x)
 end
-M.fmt_spd = fmt_spd
+M.fmt_spd = fmt_num -- older name
+M.fmt_num = fmt_num
+
+--- Allowed |error| for a fast count expecting `expected` steps.
+function M.fcount_tolerance(expected, th)
+  th = th or M.thresholds
+  return math.max(th.fcount_error_min, math.floor(th.fcount_error_ratio * math.abs(expected) + 0.5))
+end
 
 --- One-screen verdict for a phase.
 -- @param kind phase kind: idle, touch, count, slow, fast, tap
@@ -243,19 +298,55 @@ function M.verdict(kind, target, m, derived, th)
         word = 'NO STEPS'; raise('fail')
       elseif (d.wrong_other or 0) > th.count_wrong then
         word = 'WRONG DIR'; raise('fail')
-      elseif math.abs(d.error or 0) > th.count_error then
-        word = (d.error or 0) < 0 and 'MISSED' or 'EXTRA'; raise('warn')
+      elseif d.error and math.abs(d.error) > th.count_error then
+        word = 'MISMATCH'; raise('warn')
       end
-      table.insert(lines, string.format('E%d: %d net, %s/detent, %d rev - %s',
-        target, d.net or 0, fmt_spd(d.steps_per_detent), t.rev, word))
-      if (d.error or 0) ~= 0 then
-        table.insert(lines, string.format('%+d vs %d/detent', d.error, d.nominal or 0))
+      table.insert(lines, string.format('E%d: %s steps/turn, %d rev - %s',
+        target, fmt_num(d.steps_per_turn or d.net), t.rev, word))
+      if d.error and d.error ~= 0 then
+        table.insert(lines, string.format('%+d steps vs cw (%d)', d.error, d.expected))
       end
       if (d.wrong_other or 0) > 0 then
         table.insert(lines, string.format('%d wrong-dir mid-turn', d.wrong_other))
       end
       if (d.wrong_regrip or 0) > 0 then
         table.insert(lines, string.format('%d back at regrips (ignored)', d.wrong_regrip))
+      end
+      local cr = M.clean_ratio(t)
+      if cr then
+        table.insert(lines, string.format('%d clicks, %d%% clean, worst %d ev',
+          t.clicks, math.floor(cr * 100 + 0.5), t.worst))
+      end
+    elseif kind == 'fcount' then
+      -- the count at speed: the miscount is the result; wrong-direction
+      -- steps at speed are a symptom of bounce, reported below
+      local word = 'OK'
+      if s == 0 then
+        word = 'NO STEPS'; raise('fail')
+      elseif not d.expected then
+        word = 'NO REFERENCE'; raise('warn')
+      elseif math.abs(d.error) > M.fcount_tolerance(d.expected, th) then
+        word = d.error < 0 and 'MISSED' or 'EXTRA'; raise('fail')
+      elseif (d.wrong_other or 0) > th.count_wrong then
+        word = 'CHATTER'; raise('warn')
+      end
+      if d.expected then
+        table.insert(lines, string.format('E%d: %d steps, %d expected - %s',
+          target, d.net or 0, d.expected, word))
+        local pct = d.expected ~= 0 and string.format(' (%+d%%)',
+          math.floor(d.error / d.expected * 100 + 0.5)) or ''
+        table.insert(lines, string.format('%+d steps%s, %s turns', d.error, pct, fmt_num(d.turns)))
+      else
+        table.insert(lines, string.format('E%d: %d steps - %s', target, d.net or 0, word))
+        table.insert(lines, 'no slow turn of E' .. target .. ' to compare')
+      end
+      if (d.wrong_other or 0) > 0 then
+        table.insert(lines, string.format('%d wrong-dir steps mid-spin', d.wrong_other))
+      end
+      local cr = M.clean_ratio(t)
+      if cr then
+        table.insert(lines, string.format('%d clicks, %d%% clean, worst %d ev',
+          t.clicks, math.floor(cr * 100 + 0.5), t.worst))
       end
     elseif kind == 'slow' then
       local word = 'OK'
@@ -267,10 +358,22 @@ function M.verdict(kind, target, m, derived, th)
         target, s, rev, t.fast_rev, word))
     elseif kind == 'fast' then
       local word = 'OK'
-      if t.fast_rev > th.fast_rev then word = 'BOUNCE'; raise('fail') end
-      local mg = t.min_gap_us and string.format('%.1fms', t.min_gap_us / 1000) or '-'
-      table.insert(lines, string.format('E%d: %d fast rev, min gap %s - %s',
-        target, t.fast_rev, mg, word))
+      local cr = M.clean_ratio(t)
+      if not cr then word = 'NO CLICKS'; raise('fail')
+      elseif cr < th.clean_fail then word = 'BOUNCE'; raise('fail')
+      elseif cr < th.clean_warn or t.fast_rev > th.fast_rev then word = 'CHATTER'; raise('warn') end
+      table.insert(lines, string.format('E%d: %s%% clean clicks - %s', target,
+        cr and tostring(math.floor(cr * 100 + 0.5)) or '-', word))
+      if cr then
+        table.insert(lines, string.format('%d clicks, %.1f ev/click, worst %d',
+          t.clicks, M.events_per_click(t), t.worst))
+      end
+      local mg = '-'
+      if t.min_gap_us then
+        mg = t.min_gap_us < 1000 and string.format('%dus', t.min_gap_us)
+          or string.format('%.1fms', t.min_gap_us / 1000)
+      end
+      table.insert(lines, string.format('%d fast rev, min gap %s', t.fast_rev, mg))
     end
     -- the knobs nobody should have touched
     local others = {}
@@ -285,19 +388,100 @@ function M.verdict(kind, target, m, derived, th)
     end
   end
 
-  -- matron drops, any phase
+  -- matron drops. During chatter matron's filter eats most of the extra
+  -- events, so in the fast spin it is reported, not judged.
   local drops = {}
   for _, k in ipairs(knobs) do
     local r = derived[k] and derived[k].drop_rate
-    if r and r > th.drop_warn then
+    if r and (r > th.drop_warn or (kind == 'fast' and r > 0)) then
       table.insert(drops, string.format('E%d %d%%', k, math.floor(r * 100 + 0.5)))
     end
   end
   if #drops > 0 then
-    raise('warn')
-    table.insert(lines, 'matron drop: ' .. table.concat(drops, ' '))
+    if kind == 'fast' then
+      table.insert(lines, 'matron filtered: ' .. table.concat(drops, ' '))
+    else
+      raise('warn')
+      table.insert(lines, 'matron drop: ' .. table.concat(drops, ' '))
+    end
   end
   return {level = level, lines = lines}
+end
+
+local function fmt_gap(us)
+  if not us then return '-' end
+  if us < 1000 then return string.format('%dus', us) end
+  return string.format('%.1fms', us / 1000)
+end
+M.fmt_gap = fmt_gap
+
+--- Text lines for one phase's detail page: the whole verdict, then the
+-- numbers per encoder (the target only, or every knob that moved).
+-- @param p a phase from a summary
+-- @param n_knobs encoders in the session
+function M.describe(p, n_knobs)
+  local lines = {}
+  local v = p.verdict or {}
+  for _, l in ipairs(v.lines or {}) do table.insert(lines, l) end
+  if p.duration_s then
+    table.insert(lines, string.format('time %.1f s', p.duration_s))
+  end
+  local layers = p.layers or {}
+  local measured = layers.kernel and 'kernel' or 'norns'
+  local knobs = {}
+  if p.knob then
+    knobs = {p.knob}
+  else
+    for k = 1, n_knobs or 0 do
+      local m = layers[measured] and layers[measured][k]
+      if m and m.events > 0 then table.insert(knobs, k) end
+    end
+  end
+  for _, k in ipairs(knobs) do
+    local m = layers[measured] and layers[measured][k]
+    local d = p.derived and p.derived[k] or {}
+    table.insert(lines, string.format('-- E%d %s --', k, measured))
+    if m then
+      table.insert(lines, string.format('+%d -%d net %+d, %d ev', m.plus, m.minus, m.net, m.events))
+      table.insert(lines, string.format('rev %d: %d fast, %d paused', m.rev, m.fast_rev, m.paused_rev or 0))
+      table.insert(lines, 'min gap ' .. fmt_gap(m.min_gap_us))
+      if (m.clicks or 0) > 0 then
+        table.insert(lines, string.format('%d clicks, %d%% clean', m.clicks,
+          math.floor(M.clean_ratio(m) * 100 + 0.5)))
+        table.insert(lines, string.format('%.1f ev/click, worst %d', M.events_per_click(m), m.worst))
+        table.insert(lines, string.format('clicks net~=1: %d', m.bad_net or 0))
+      end
+      if m.hist then
+        local h = {}
+        for i, c in ipairs(m.hist) do
+          if c > 0 then table.insert(h, M.gap_labels[i] .. ':' .. c) end
+        end
+        if #h > 0 then table.insert(lines, 'gaps ms ' .. table.concat(h, ' ')) end
+      end
+    end
+    if d.steps_per_turn then
+      table.insert(lines, string.format('%s steps/turn over %s turn(s)', fmt_num(d.steps_per_turn), fmt_num(d.turns)))
+    end
+    if d.expected then
+      table.insert(lines, string.format('expected %d, error %+d', d.expected, d.error))
+    end
+    if d.steps_per_detent then -- older sessions
+      table.insert(lines, string.format('%s/detent, err %+d', fmt_num(d.steps_per_detent), d.error or 0))
+    end
+    local nm = layers.norns and layers.norns[k]
+    if layers.kernel and nm then
+      local dur = p.duration_s and p.duration_s > 0 and p.duration_s or nil
+      table.insert(lines, string.format('Lua: %d ev%s', nm.events,
+        dur and string.format(', %.0f/s', nm.events / dur) or ''))
+      if d.drop_rate then
+        table.insert(lines, string.format('matron drop %d%%', math.floor(d.drop_rate * 100 + 0.5)))
+      end
+    end
+    if d.lat_p50 then
+      table.insert(lines, string.format('latency %dus, p95 %dus', d.lat_p50, d.lat_p95 or 0))
+    end
+  end
+  return lines
 end
 
 return M

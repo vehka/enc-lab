@@ -15,15 +15,20 @@ M.phases = {
     settle = 2, quick = false,
     text = {'rest a finger on E%d,', 'wiggle without turning'}},
   {id = 'cw', kind = 'count', dir = 1, per_knob = true, timed = false, settle = 0, quick = true,
-    text = {'turn E%d clockwise', '%D detents, slowly', 'pausing to regrip is ok', 'K3 when done'}},
+    turns = 1,
+    text = {'mark E%d, turn it ONE', 'full turn clockwise, slowly', 'pausing to regrip is ok', 'K3 when done'}},
   {id = 'ccw', kind = 'count', dir = -1, per_knob = true, timed = false, settle = 0, quick = true,
-    text = {'turn E%d counter-clockwise', '%D detents, slowly', 'pausing to regrip is ok', 'K3 when done'}},
+    turns = 1,
+    text = {'turn E%d back ONE full', 'turn (ccw), slowly', 'pausing to regrip is ok', 'K3 when done'}},
   {id = 'slow', kind = 'slow', per_knob = true, timed = false, settle = 0, quick = false,
     blink = 1,
-    text = {'turn E%d clockwise', 'one detent per blink,', '%D detents, K3 when done'}},
+    text = {'turn E%d clockwise,', 'one detent per blink,', 'K3 when done'}},
   {id = 'fast', kind = 'fast', per_knob = true, timed = true, duration = 'enclab_fast_s',
     settle = 0, quick = true,
     text = {'spin E%d fast', 'both ways'}},
+  {id = 'fcount', kind = 'fcount', dir = 1, per_knob = true, timed = false, settle = 0,
+    quick = true, turns = 'enclab_fcount_turns',
+    text = {'spin E%d FAST clockwise', 'exactly %T full turns', '(use the mark), regrip ok', 'K3 when done'}},
   {id = 'tap', kind = 'tap', per_knob = false, timed = true, duration = 'enclab_tap_s',
     settle = 2, quick = false,
     text = {'tap the case', 'near the encoders'}},
@@ -56,10 +61,18 @@ function M.steps(mode, n_knobs)
   return out
 end
 
-function M.instruction(step, detents)
+--- Full turns a counted phase asks for (nil for other phases).
+-- @param fcount_turns the fast count's turns setting
+function M.turns(phase, fcount_turns)
+  if type(phase.turns) == 'string' then return fcount_turns or 1 end
+  return phase.turns
+end
+
+function M.instruction(step, fcount_turns)
   local lines = {}
   for _, l in ipairs(step.phase.text) do
-    l = l:gsub('%%d', tostring(step.knob or '')):gsub('%%D', tostring(detents))
+    l = l:gsub('%%d', tostring(step.knob or ''))
+      :gsub('%%T', tostring(M.turns(step.phase, fcount_turns) or ''))
     table.insert(lines, l)
   end
   return lines

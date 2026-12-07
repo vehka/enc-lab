@@ -1,6 +1,7 @@
 -- enc-lab
 -- encoder drift & bounce lab
--- v0.1.0
+-- v0.2.0 @vehka
+-- github.com/vehka/enc-lab
 --
 -- measures what the encoders
 -- send (kernel) and what Lua
@@ -12,6 +13,7 @@
 --   done/next, K2 back/redo,
 --   hold K2 to quit the run
 -- LIVE: K3 reset, K2 home
+-- SUMMARY: E2 select, K3 open
 -- E1: page (not in LIVE/RUN)
 
 local capture = include('lib/capture')
@@ -22,7 +24,7 @@ local compare = include('lib/compare')
 local view = include('lib/view')
 local textentry = require 'textentry'
 
-local VERSION = '0.1.0'
+local VERSION = '0.2.0'
 local FPS = 15
 local HOLD_S = 1.0
 
@@ -124,16 +126,33 @@ local function open_summary(id)
   local dir = sessions_root .. id .. '/'
   local s = session.load_summary(dir)
   if not s then return end
-  local rows = {}
+  -- rows: the per-encoder table, each phase, then notes
+  local rows = {{kind = 'table', tag = 'table', line = 'key numbers per encoder'}}
   for _, tag in ipairs(s.order) do
     local p = s.phases[tag]
     if p then
-      table.insert(rows, {tag = tag, level = p.verdict and p.verdict.level or '',
+      table.insert(rows, {kind = 'phase', tag = tag, phase = p,
+        level = p.verdict and p.verdict.level or '',
         line = p.verdict and p.verdict.lines and p.verdict.lines[1] or ''})
     end
   end
-  app.summary_view = {id = id, dir = dir, summary = s, rows = rows, sel = 1}
+  local notes = session.read_notes(dir)
+  notes = notes and notes:gsub('%s+$', '') or ''
+  table.insert(rows, {kind = 'notes', tag = 'notes', line = notes ~= '' and notes or '(none)'})
+  app.summary_view = {id = id, dir = dir, summary = s, rows = rows, sel = 1, notes = notes}
   set_page('summary')
+end
+
+-- a scrollable page of text lines (phase detail) or the per-encoder table
+local function open_detail(row)
+  local v = app.summary_view
+  if row.kind == 'table' then
+    app.detail = {title = v.id, table = compare.table(v.summary), scroll = 1}
+  else
+    app.detail = {title = row.tag, level = row.level,
+      lines = metrics.describe(row.phase, v.summary.meta.n_knobs), scroll = 1}
+  end
+  set_page('detail')
 end
 
 local function build_compare()
@@ -159,6 +178,24 @@ local function phase_duration(phase)
   return d or 10
 end
 
+-- What a full turn of this knob measured slowly: ccw is checked against cw,
+-- the fast count against the mean of both. nil before any slow turn.
+local function expected_steps_per_turn(summary, step)
+  local k = step.knob
+  local ids = step.phase.id == 'ccw' and {'cw'} or
+    (step.phase.id == 'fcount' and {'cw', 'ccw'} or {})
+  local n, total = 0, 0
+  for _, id in ipairs(ids) do
+    local p = summary.phases[id .. '.' .. k]
+    local d = p and p.derived and p.derived[k]
+    if d and d.steps_per_turn and d.steps_per_turn > 0 then
+      n = n + 1
+      total = total + d.steps_per_turn
+    end
+  end
+  return n > 0 and total / n or nil
+end
+
 local function new_summary(label)
   local k = capture.kernel
   return {
@@ -167,7 +204,7 @@ local function new_summary(label)
       hostname = app.hostname, version = app.norns_version,
       platform = norns.platform, is_shield = norns.is_shield,
       knob_names = k.names, n_knobs = app.n_knobs,
-      detents = params:get('enclab_detents'), bounce_ms = params:get('enclab_bounce_ms'),
+      fcount_turns = params:get('enclab_fcount_turns'), bounce_ms = params:get('enclab_bounce_ms'),
       protocol = params:string('enclab_protocol'), phases_run = {},
       helper = capture.kernel_on(), helper_mode = k.mode or '',
       kernel_clock = k.clock or '', script_version = VERSION, status = 'incomplete',
@@ -180,6 +217,8 @@ end
 local function save_run()
   local r = app.run
   if not r or not r.session then return end
+  -- the helper reports its clock after the first event, often after the run started
+  r.summary.meta.kernel_clock = capture.kernel.clock or r.summary.meta.kernel_clock
   r.session:flush()
   r.session:save_summary(r.summary)
 end
@@ -217,9 +256,15 @@ local function start_run(label)
       if layers.kernel and capture.kernel.clock then
         lat = metrics.latency(events.kernel, events.norns)
       end
+      local turns = protocol.turns(step.phase, params:get('enclab_fcount_turns'))
+      local expected = nil
+      if turns and step.knob then
+        local spt = expected_steps_per_turn(run.summary, step)
+        if spt then expected = {[step.knob] = math.floor(spt * turns + 0.5)} end
+      end
       local derived = metrics.derive(layers, {
-        kind = step.phase.kind, dir = step.phase.dir,
-        detents = params:get('enclab_detents'), lat = lat})
+        kind = step.phase.kind, dir = step.phase.dir, turns = turns,
+        expected = expected, lat = lat})
       if (capture.kernel.mode or ''):sub(1, 5) == 'fake-' then
         -- synthetic kernel events never reach enc(): drops would be meaningless
         for _, d in pairs(derived) do d.drop_rate = nil end
@@ -268,7 +313,7 @@ local function start_run(label)
     end,
   })
   local step = run.runner:step()
-  run.instruction = protocol.instruction(step, params:get('enclab_detents'))
+  run.instruction = protocol.instruction(step, params:get('enclab_fcount_turns'))
   run.live_count = function()
     local st = run.runner:step()
     local layer = run.summary.meta.helper and 'kernel' or 'norns'
@@ -279,8 +324,10 @@ local function start_run(label)
         steps = steps + math.abs(e.v)
       end
     end
-    if st.phase.kind == 'count' then
-      return string.format('%+d', net), string.format('/ %d det', params:get('enclab_detents'))
+    local turns = protocol.turns(st.phase, params:get('enclab_fcount_turns'))
+    if turns then
+      -- no step target on screen: stop at the mark, not at a number
+      return string.format('%+d', net), turns == 1 and '1 turn' or (turns .. ' turns')
     end
     return tostring(steps), 'steps'
   end
@@ -307,7 +354,7 @@ end
 
 local function add_params()
   params:add_group('enclab', 'ENC-LAB', 10)
-  params:add_number('enclab_detents', 'detents per turn', 1, 100, 20)
+  params:add_number('enclab_fcount_turns', 'fast count turns', 1, 10, 2)
   params:add_number('enclab_bounce_ms', 'bounce threshold ms', 1, 50, 10)
   params:add_option('enclab_protocol', 'protocol', {'quick', 'full'}, 1)
   params:add_option('enclab_idle_s', 'idle duration', {'60 s', '120 s', '300 s'}, 1)
@@ -376,7 +423,6 @@ function init()
       end
     end
   end)
-  params:set_action('enclab_detents', function() dirty = true end)
 end
 
 -- ---------------------------------------------------------------- input
@@ -408,6 +454,10 @@ function enc(n, d)
     elseif p == 'summary' then
       local v = app.summary_view
       v.sel = util.clamp(v.sel + m, 1, math.max(1, #v.rows))
+    elseif p == 'detail' then
+      local dt = app.detail
+      local n = dt.table and #dt.table.rows or #dt.lines
+      dt.scroll = util.clamp(dt.scroll + m, 1, math.max(1, n))
     elseif p == 'compare' and app.compare.rows then
       app.compare.sel = util.clamp(app.compare.sel + m, 1, math.max(1, #app.compare.rows))
     end
@@ -442,7 +492,7 @@ local function run_key(n, z)
     r:key(3)
   end
   if app.run and r.state ~= 'done' then
-    run.instruction = protocol.instruction(r:step(), params:get('enclab_detents'))
+    run.instruction = protocol.instruction(r:step(), params:get('enclab_fcount_turns'))
   end
   dirty = true
 end
@@ -479,11 +529,22 @@ function key(n, z)
     if n == 2 then set_page('sessions')
     elseif n == 3 then
       local v = app.summary_view
-      textentry.enter(function(txt)
-        if txt then session.write_notes(v.dir, txt) end
-        dirty = true
-      end, session.read_notes(v.dir) and session.read_notes(v.dir):gsub('\n$', '') or '', 'notes')
+      local row = v.rows[v.sel]
+      if row.kind == 'notes' then
+        textentry.enter(function(txt)
+          if txt then
+            session.write_notes(v.dir, txt)
+            v.notes = txt
+            row.line = txt ~= '' and txt or '(none)'
+          end
+          dirty = true
+        end, v.notes, 'notes')
+      else
+        open_detail(row)
+      end
     end
+  elseif p == 'detail' then
+    if n == 2 then set_page('summary') end
   elseif p == 'compare' then
     if n == 2 then set_page('sessions') end
   end
@@ -503,6 +564,7 @@ function redraw()
     view.run(app, math.floor(util.time() * 2) % 2 == 0)
   elseif p == 'sessions' then view.sessions(app)
   elseif p == 'summary' and app.summary_view then view.summary(app)
+  elseif p == 'detail' and app.detail then view.detail(app)
   elseif p == 'compare' then view.compare(app)
   end
   screen.update()

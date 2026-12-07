@@ -4,11 +4,12 @@
   scp -r we@fates.local:dust/data/enc-lab/sessions ./sessions
   python3 tools/compare.py sessions/<A-id> sessions/<B-id>
   python3 tools/compare.py --list sessions      # one line per session
+  python3 tools/compare.py --show sessions/<id> # one session's table
 
-The rows match the on-device COMPARE page (lib/compare.lua): per encoder,
-idle steps, touch steps, steps per detent, mid-turn wrong-direction steps,
-slow-turn reversals, fast reversals, tap steps and matron drop rate.
-'+' means B is better, '-' worse. Standard library only.
+The metrics match the on-device table and COMPARE pages (lib/compare.lua).
+The headline is 'clean %': the share of clicks (detents passed) in the fast
+spin that produced exactly one event. '+' means B is better, '-' worse.
+Standard library only.
 """
 
 import argparse
@@ -118,12 +119,62 @@ class LuaParser:
         return self.value()
 
 
+CLICK_GAP_US = 2000  # metrics.thresholds.click_gap_ms
+
+
+def click_metrics(events):
+    """events: [(t_us, value)] of one knob -> click fields as lib/metrics.lua."""
+    out = {'clicks': 0, 'clean': 0, 'bad_net': 0, 'worst': 0}
+    burst = None
+    last_t = None
+
+    def close(b):
+        out['clicks'] += 1
+        out['clean'] += b[0] == 1
+        out['bad_net'] += abs(b[1]) != 1
+        out['worst'] = max(out['worst'], b[0])
+
+    for t, v in events:
+        if last_t is not None and t - last_t >= CLICK_GAP_US:
+            close(burst)
+            burst = None
+        burst = [burst[0] + 1, burst[1] + v] if burst else [1, v]
+        last_t = t
+    if burst:
+        close(burst)
+    return out
+
+
+def add_clicks_from_events(s, session_dir):
+    """Format 1 summaries have no click metrics: compute them from events.csv."""
+    path = os.path.join(session_dir, 'events.csv')
+    if not os.path.exists(path):
+        return
+    ev = {}
+    with open(path) as f:
+        f.readline()
+        for line in f:
+            parts = line.strip().split(',')
+            if len(parts) != 5:
+                continue
+            layer, phase, knob, value, t = parts
+            ev.setdefault((layer, phase, int(knob)), []).append((int(t), int(value)))
+    for tag, p in s['phases'].items():
+        for layer, table_ in (p.get('layers') or {}).items():
+            items = enumerate(table_, 1) if isinstance(table_, list) else table_.items()
+            for k, m in items:
+                if isinstance(m, dict) and 'clicks' not in m:
+                    m.update(click_metrics(ev.get((layer, tag, k), [])))
+
+
 def load_summary(session_dir):
     with open(os.path.join(session_dir, 'summary.lua')) as f:
         s = LuaParser(f.read()).parse()
     s.setdefault('meta', {})
     s.setdefault('phases', {})
     s.setdefault('order', [])
+    if s['meta'].get('format', 1) < 2:
+        add_clicks_from_events(s, session_dir)
     return s
 
 
@@ -143,14 +194,30 @@ def layer_name(s):
     return 'kernel' if s['meta'].get('helper') else 'norns'
 
 
-def steps(p, layer, k):
-    m = knob_table(p.get('layers', {}).get(layer), k)
+def knob_m(p, layer, k):
+    return knob_table(p.get('layers', {}).get(layer), k)
+
+
+def steps(m):
     return None if m is None else m.get('plus', 0) + m.get('minus', 0)
 
 
-def field(p, layer, k, name):
-    m = knob_table(p.get('layers', {}).get(layer), k)
-    return None if m is None else m.get(name)
+def phases(s, ident, k):
+    out = []
+    for tag in s['order']:
+        p = s['phases'].get(tag)
+        if p and p.get('id') == ident and p.get('knob') in (None, k):
+            out.append(p)
+    return out
+
+
+def counted(s, k):
+    return phases(s, 'cw', k) + phases(s, 'ccw', k)
+
+
+def total(values):
+    values = [v for v in values if v is not None]
+    return sum(values) if values else None
 
 
 def derived(p, k, name):
@@ -158,20 +225,57 @@ def derived(p, k, name):
     return None if d is None else d.get(name)
 
 
-def sum_phases(s, pred, get):
-    total, seen = 0, False
-    for p in s['phases'].values():
-        if pred(p):
-            v = get(p)
-            if v is not None:
-                total += v
-                seen = True
-    return total if seen else None
+def clicks(s, ident, k):
+    if not s['meta'].get('helper'):
+        return None
+    c = {'clicks': 0, 'clean': 0, 'events': 0, 'worst': 0}
+    for p in phases(s, ident, k):
+        m = knob_m(p, 'kernel', k)
+        if m and m.get('clicks'):
+            for f in ('clicks', 'clean', 'events'):
+                c[f] += m.get(f, 0)
+            c['worst'] = max(c['worst'], m.get('worst', 0))
+    return c if c['clicks'] else None
+
+
+def m_clean(s, k):
+    c = clicks(s, 'fast', k)
+    return c and c['clean'] / c['clicks'] * 100
+
+
+def m_epc(s, k):
+    c = clicks(s, 'fast', k)
+    return c and c['events'] / c['clicks']
+
+
+def m_worst(s, k):
+    c = clicks(s, 'fast', k)
+    return c and c['worst']
+
+
+def m_clicks(s, k):
+    c = clicks(s, 'fast', k)
+    return c and c['clicks']
+
+
+def m_lua_rate(s, k):
+    n = dur = 0
+    for p in phases(s, 'fast', k):
+        m = knob_m(p, 'norns', k)
+        if m:
+            n += m.get('events', 0)
+            dur += p.get('duration_s', 0)
+    return n / dur if dur > 0 else None
 
 
 def m_spd(s, k):
-    vals = [derived(p, k, 'steps_per_detent') for p in s['phases'].values()
-            if p.get('id') in ('cw', 'ccw') and p.get('knob') == k]
+    vals = [derived(p, k, 'steps_per_detent') for p in counted(s, k)]
+    vals = [v for v in vals if v is not None]
+    return sum(vals) / len(vals) if vals else None
+
+
+def m_spt(s, k):
+    vals = [derived(p, k, 'steps_per_turn') for p in counted(s, k)]
     vals = [v for v in vals if v is not None]
     return sum(vals) / len(vals) if vals else None
 
@@ -180,79 +284,113 @@ def m_wrong(s, k):
     def get(p):
         w = derived(p, k, 'wrong_other')
         return derived(p, k, 'wrong') if w is None else w
-    return sum_phases(s, lambda p: p.get('id') in ('cw', 'ccw') and p.get('knob') == k, get)
+    return total(get(p) for p in counted(s, k))
 
 
-def m_drop(s, k):
-    if not s['meta'].get('helper'):
-        return None
-    ks = ns = 0
-    for p in s['phases'].values():
-        ks += steps(p, 'kernel', k) or 0
-        ns += steps(p, 'norns', k) or 0
-    return max(0, (ks - ns) / ks) * 100 if ks else None
+def layer_sum(s, ident, k, get):
+    return total(None if knob_m(p, layer_name(s), k) is None else get(knob_m(p, layer_name(s), k))
+                 for p in phases(s, ident, k))
 
 
+def m_lat(s, k):
+    vals = [derived(p, k, 'lat_p50') for p in counted(s, k)]
+    vals = [v for v in vals if v is not None]
+    return sum(vals) / len(vals) if vals else None
+
+
+# (id, label, kind, fmt, info, help, get); kind: higher / closeness / zero / None (lower)
 METRICS = [
-    ('idle st', None, lambda s, k: sum_phases(
-        s, lambda p: p.get('id') == 'idle', lambda p: steps(p, layer_name(s), k))),
-    ('touch st', None, lambda s, k: sum_phases(
-        s, lambda p: p.get('id') == 'touch' and p.get('knob') == k,
-        lambda p: steps(p, layer_name(s), k))),
-    ('st/det', 'closeness', m_spd),
-    ('wrong dir', None, m_wrong),
-    ('slow rev', None, lambda s, k: sum_phases(
-        s, lambda p: p.get('id') == 'slow' and p.get('knob') == k,
-        lambda p: (field(p, layer_name(s), k, 'rev') or 0)
-        - (field(p, layer_name(s), k, 'paused_rev') or 0))),
-    ('fast rev', None, lambda s, k: sum_phases(
-        s, lambda p: p.get('knob') == k, lambda p: field(p, layer_name(s), k, 'fast_rev'))),
-    ('tap st', None, lambda s, k: sum_phases(
-        s, lambda p: p.get('id') == 'tap', lambda p: steps(p, layer_name(s), k))),
-    ('drop %', 'percent', m_drop),
+    ('clean', 'clean %', 'higher', '%.0f', False,
+     'fast spin: clicks that gave exactly one event', m_clean),
+    ('epc', 'ev/click', None, '%.1f', False,
+     'fast spin: kernel events per click (1 is perfect)', m_epc),
+    ('worst', 'worst', None, '%d', False, 'fast spin: most events in one click', m_worst),
+    ('clicks', 'clicks', None, '%d', True,
+     'fast spin: clicks crossed (how much you spun, not a score)', m_clicks),
+    ('lua_rate', 'Lua ev/s', None, '%.0f', False,
+     'fast spin: enc() calls per second that scripts received', m_lua_rate),
+    ('fcount', 'fcount err', 'zero', '%+d', False,
+     'fast count: steps minus turns x slow steps/turn',
+     lambda s, k: total(derived(p, k, 'error') for p in phases(s, 'fcount', k))),
+    ('spt', 'st/turn', None, '%.1f', True, 'slow turns: steps per full turn', m_spt),
+    ('spd', 'st/det', 'closeness', None, False, 'slow count: steps per detent (older sessions)', m_spd),
+    ('count_err', 'ccw-cw', 'zero', '%+d', False, 'slow turns: ccw steps minus cw steps',
+     lambda s, k: total(derived(p, k, 'error') for p in counted(s, k))),
+    ('wrong', 'wrong dir', None, '%d', False, 'slow turns: wrong-direction steps mid-turn', m_wrong),
+    ('idle', 'idle st', None, '%d', False, 'idle: steps with hands off',
+     lambda s, k: layer_sum(s, 'idle', k, steps)),
+    ('touch', 'touch st', None, '%d', False, 'touch: steps while wiggling without turning',
+     lambda s, k: layer_sum(s, 'touch', k, steps)),
+    ('slow_rev', 'slow rev', None, '%d', False, 'slow: reversals inside a detent',
+     lambda s, k: layer_sum(s, 'slow', k, lambda m: m.get('rev', 0) - m.get('paused_rev', 0))),
+    ('tap', 'tap st', None, '%d', False, 'tap: steps from tapping the case',
+     lambda s, k: layer_sum(s, 'tap', k, steps)),
+    ('lat', 'lat us', None, '%.0f', True, 'slow turns: kernel to Lua latency, p50', m_lat),
 ]
 
 
 def badness(kind, v):
-    return abs(v - round(v)) if kind == 'closeness' else v
+    if kind == 'higher':
+        return -v
+    if kind == 'closeness':
+        return abs(v - round(v))
+    if kind == 'zero':
+        return abs(v)
+    return v
 
 
-def fmt(v, kind):
+def fmt(v, kind, f, signed=False):
     if v is None:
         return '-'
-    if kind == 'percent':
-        return '%.1f' % v
-    if isinstance(v, float) and v != int(v):
-        return '%.2f' % v
-    return '%d' % v
+    if kind == 'closeness' and not signed:
+        return '%d' % round(v) if abs(v - round(v)) < 0.005 else '%.2f' % v
+    f = f or '%.2f'
+    if signed and '+' not in f:
+        f = '%+' + f[1:]
+    if 'd' in f:
+        v = int(round(v))
+    return f % v
+
+
+def n_knobs(*sessions):
+    return max(s['meta'].get('n_knobs', 0) for s in sessions)
 
 
 def rows(a, b):
-    n = max(a['meta'].get('n_knobs', 0), b['meta'].get('n_knobs', 0))
     out = []
-    for k in range(1, n + 1):
-        for label, kind, get in METRICS:
+    for k in range(1, n_knobs(a, b) + 1):
+        for ident, label, kind, f, info, _help, get in METRICS:
             va, vb = get(a, k), get(b, k)
             if va is None and vb is None:
                 continue
             mark, delta = '', None
             if va is not None and vb is not None:
                 delta = vb - va
-                ba, bb = badness(kind, va), badness(kind, vb)
-                mark = '=' if abs(bb - ba) < 1e-9 else ('+' if bb < ba else '-')
-            out.append((k, label, fmt(va, kind), fmt(vb, kind),
-                        '' if delta is None else ('%+.2f' % delta).rstrip('0').rstrip('.'),
-                        mark))
+                if not info:
+                    ba, bb = badness(kind, va), badness(kind, vb)
+                    mark = '=' if abs(bb - ba) < 1e-9 else ('+' if bb < ba else '-')
+            out.append((k, label, fmt(va, kind, f), fmt(vb, kind, f),
+                        '' if delta is None else fmt(delta, kind, f, True), mark))
     return out
+
+
+def table(s):
+    n = n_knobs(s)
+    out = []
+    for ident, label, kind, f, info, help_, get in METRICS:
+        vals = [get(s, k) for k in range(1, n + 1)]
+        if any(v is not None for v in vals):
+            out.append((label, [fmt(v, kind, f) for v in vals], help_))
+    return n, out
 
 
 def describe(path, s):
     m = s['meta']
-    return '%s  [%s, %s %s, %s, helper %s, D=%s, bounce %s ms]' % (
+    return '%s  [%s, %s %s, %s, helper %s, bounce %s ms]' % (
         os.path.basename(path.rstrip('/')), m.get('status', '?'), m.get('hostname', '?'),
         m.get('version', '?'), m.get('protocol', '?'),
         m.get('helper_mode') or ('on' if m.get('helper') else 'off'),
-        m.get('detents', '?'), m.get('bounce_ms', '?'))
+        m.get('bounce_ms', '?'))
 
 
 def verdicts(s):
@@ -272,6 +410,8 @@ def main():
     ap.add_argument('a', help='session dir A (before), or the sessions dir with --list')
     ap.add_argument('b', nargs='?', help='session dir B (after)')
     ap.add_argument('--list', action='store_true', help='list the sessions in a directory')
+    ap.add_argument('--show', action='store_true',
+                    help='one session: key numbers per encoder, and the verdicts')
     ap.add_argument('-v', '--verdicts', action='store_true', help='also print per-phase verdicts')
     args = ap.parse_args()
 
@@ -281,8 +421,19 @@ def main():
             if os.path.exists(os.path.join(d, 'summary.lua')):
                 print(describe(d, load_summary(d)))
         return
+    if args.show:
+        s = load_summary(args.a)
+        print(describe(args.a, s))
+        n, trows = table(s)
+        print()
+        print('%-10s' % '' + ''.join('%8s' % ('E%d' % k) for k in range(1, n + 1)))
+        for label, vals, help_ in trows:
+            print('%-10s' % label + ''.join('%8s' % v for v in vals) + '   ' + help_)
+        print('\nverdicts:')
+        print('\n'.join(verdicts(s)))
+        return
     if not args.b:
-        ap.error('need two session dirs (or --list)')
+        ap.error('need two session dirs (or --list / --show)')
 
     a, b = load_summary(args.a), load_summary(args.b)
     print('A ' + describe(args.a, a))

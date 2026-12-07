@@ -178,9 +178,14 @@ function V.run(app, blink_on)
     screen.font_size(16)
     text(0, 28, level_word[v.level], v.level == 'ok' and 15 or 10)
     screen.font_size(8)
+    -- wrapped; what doesn't fit is in the session summary's phase detail
+    local y = 38
     for i, l in ipairs(v.lines) do
-      if i > 3 then break end
-      text(0, 30 + i * 8, trunc(l, 128), i == 1 and 15 or 8)
+      for _, w in ipairs(V.wrap(l, 128)) do
+        if y > 56 then break end
+        text(0, y, w, i == 1 and 15 or 8)
+        y = y + 8
+      end
     end
     footer('K2 redo  K3 next')
   end
@@ -219,20 +224,94 @@ function V.summary(app)
   local s = v.summary
   header(trunc(v.id, 100), s.meta.status ~= 'complete' and s.meta.status or nil)
   local rows = v.rows
-  if #rows == 0 then
-    text(0, 30, 'no phases recorded', 4)
-  else
-    local first, last = list_window(#rows, v.sel, 5)
-    for i = first, last do
-      local y = 10 + (i - first + 1) * 9
-      local r = rows[i]
-      local sel = i == v.sel
-      text(0, y, r.tag, sel and 15 or 8)
-      text(30, y, level_word[r.level] or '', r.level == 'ok' and 4 or 15)
-      text(54, y, trunc(r.line, 74), sel and 15 or 4)
+  local first, last = list_window(#rows, v.sel, 5)
+  for i = first, last do
+    local y = 10 + (i - first + 1) * 9
+    local r = rows[i]
+    local sel = i == v.sel
+    text(0, y, r.tag, sel and 15 or 8)
+    local x = 34
+    if r.kind == 'phase' then
+      text(34, y, level_word[r.level] or '', r.level == 'ok' and 4 or 15)
+      x = 58
+    end
+    text(x, y, trunc(r.line, 128 - x), sel and 15 or 4)
+  end
+  local r = rows[v.sel]
+  footer('K2 back  K3 ' .. (r and r.kind == 'notes' and 'edit notes' or 'open'))
+end
+
+-- ---------------------------------------------------------------- DETAIL
+
+-- split text into lines that fit `px` pixels, at spaces where possible
+local function wrap(s, px)
+  local out, line = {}, ''
+  for word in tostring(s):gmatch('%S+') do
+    local try = line == '' and word or (line .. ' ' .. word)
+    if screen.text_extents(try) <= px then
+      line = try
+    else
+      if line ~= '' then table.insert(out, line) end
+      -- a single word wider than the screen: cut it
+      while screen.text_extents(word) > px do
+        local n = #word
+        while n > 1 and screen.text_extents(word:sub(1, n)) > px do n = n - 1 end
+        table.insert(out, word:sub(1, n))
+        word = word:sub(n + 1)
+      end
+      line = word
     end
   end
-  footer('K2 back  K3 notes')
+  if line ~= '' then table.insert(out, line) end
+  if #out == 0 then out[1] = '' end
+  return out
+end
+V.wrap = wrap
+
+local function detail_table(app)
+  local dt = app.detail
+  local t = dt.table
+  header(trunc(dt.title, 100), 'table')
+  local n = t.n_knobs
+  local col_w = math.floor((128 - 44) / math.max(1, n))
+  for k = 1, n do
+    text_right(44 + k * col_w - 1, 17, 'E' .. k, 15)
+  end
+  local visible = 4
+  local first = util.clamp(dt.scroll, 1, math.max(1, #t.rows - visible + 1))
+  dt.scroll = first
+  for i = first, math.min(#t.rows, first + visible - 1) do
+    local r = t.rows[i]
+    local y = 17 + (i - first + 1) * 9
+    text(0, y, r.label, r.metric.info and 4 or 8)
+    for k = 1, n do
+      text_right(44 + k * col_w - 1, y, compare.fmt(r.values[k], r), r.metric.info and 4 or 15)
+    end
+  end
+  local r = t.rows[first]
+  if r then text(0, 63, trunc(r.help, 128), 4) end
+end
+
+function V.detail(app)
+  local dt = app.detail
+  if dt.table then return detail_table(app) end
+  -- wrap once per visit; the font doesn't change
+  if not dt.wrapped then
+    dt.wrapped = {}
+    for _, l in ipairs(dt.lines) do
+      for _, w in ipairs(wrap(l, 128)) do table.insert(dt.wrapped, w) end
+    end
+  end
+  header(dt.title, level_word[dt.level] or nil)
+  local visible = 5
+  local first = util.clamp(dt.scroll, 1, math.max(1, #dt.wrapped - visible + 1))
+  dt.scroll = first
+  for i = first, math.min(#dt.wrapped, first + visible - 1) do
+    local l = dt.wrapped[i]
+    text(0, 10 + (i - first + 1) * 9, l, l:sub(1, 2) == '--' and 4 or 15)
+  end
+  local more = #dt.wrapped > visible
+  footer('K2 back' .. (more and string.format('  E2 scroll %d/%d', first, #dt.wrapped - visible + 1) or ''))
 end
 
 -- ---------------------------------------------------------------- COMPARE
@@ -255,9 +334,9 @@ function V.compare(app)
     local sel = i == c.sel
     text(0, y, 'E' .. r.knob, sel and 15 or 4)
     text(12, y, r.label, sel and 15 or 8)
-    text_right(76, y, compare.fmt(r.a, r), 8)
+    text_right(78, y, compare.fmt(r.a, r), 8)
     text_right(100, y, compare.fmt(r.b, r), 15)
-    text_right(120, y, r.delta and compare.fmt(r.delta, r) or '', 4)
+    text_right(121, y, r.delta and compare.fmt(r.delta, r, true) or '', 4)
     text_right(127, y, r.mark, r.mark == '-' and 15 or 8)
   end
 end

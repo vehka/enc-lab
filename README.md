@@ -19,7 +19,13 @@ images. It needs no engine and makes no sound.
 
 ## Install
 
-Copy this directory to `~/dust/code/enc-lab/` on the device and load
+From maiden's REPL:
+
+```
+;install https://github.com/vehka/enc-lab
+```
+
+or copy this directory to `~/dust/code/enc-lab/` on the device. Load
 `enc-lab` from SELECT. The helper starts by itself (PARAMS > ENC-LAB >
 helper = auto) and stops when you leave the script.
 
@@ -40,7 +46,8 @@ The script still works without the helper, on the norns layer alone.
 | LIVE | turn anything; K3 reset counters, K2 back to HOME |
 | RUN | keys only: K3 start / done / next, K2 back / redo, **hold K2** to quit the run |
 | SESSIONS | E2 scroll, K3 open summary, K2 mark A → B → none |
-| SUMMARY | E2 scroll, K3 notes, K2 back |
+| SUMMARY | E2 scroll, K3 open the row: *table*, a phase, or *notes*; K2 back |
+| TABLE / PHASE | E2 scroll, K2 back |
 | COMPARE | E2 scroll, K2 back |
 
 E1 switches between HOME, SESSIONS and COMPARE. In LIVE and RUN the encoders
@@ -54,20 +61,44 @@ Every phase records all encoders, so steps on an untouched knob show up too.
 |---|---|---|
 | idle | hands off for 60/120/300 s | true drift: any step fails |
 | touch | rest a finger on E*n* and wiggle without turning (15 s) | drift from mechanical play |
-| cw / ccw | turn E*n* *D* detents, slowly, then K3 | steps per detent, missed/extra steps, wrong-direction steps |
-| slow | one detent per blink, *D* detents, then K3 | reversals inside a detent |
-| fast | spin E*n* fast both ways (10 s) | bounce: reversals faster than `bounce_ms` |
+| cw / ccw | mark E*n*, turn it exactly one full turn, slowly, then K3 | steps per turn (ccw checked against cw), wrong-direction steps |
+| slow | one detent per blink, then K3 | reversals inside a detent |
+| fast | spin E*n* fast both ways (10 s) | bounce: clean clicks % |
+| fast count | mark E*n*, spin it fast clockwise exactly *T* turns, then K3 | missed/extra steps at speed |
 | tap | tap the case near the encoders (10 s) | contact chatter from vibration |
 
-The quick protocol runs idle, cw, ccw and fast. The full protocol runs all
-seven phases. *D* (detents per turn) and `bounce_ms` are params; steps per
-detent is measured, not assumed.
+The quick protocol runs idle, cw, ccw, fast and fast count. The full protocol
+runs all eight phases. *T* (fast count turns, default 2) and `bounce_ms` are
+params.
+
+**Turns, not detents.** Counted phases ask for full turns against a mark on
+the knob, never for a number of detents, and the screen shows no step target:
+stop at the mark, not at a number. The slow cw turn measures the knob's steps
+per turn (about 40 on the fates). The ccw turn is checked against cw, and the
+fast count against *T* × the slow steps per turn, with a tolerance of 5% (at
+least 2 steps) for overshooting the mark.
+
+**Clicks.** A click is the knob passing one detent, in either direction.
+Every event of one click (the real step plus any contact chatter) comes in a
+burst; at least 2 ms of quiet separates two clicks. A healthy encoder gives
+exactly one event per click. The fast spin's headline is **clean clicks %**:
+the share of clicks that produced exactly one event. Being a share, it doesn't
+depend on how fast or how long you spun, so before and after runs compare
+fairly. Events per click and the worst click show how bad the bad ones were.
+Below 90% clean the verdict is BOUNCE, below 99% CHATTER.
+
+A direction change is a *reversal* (`rev`). In the fast spin your own
+back-and-forth turns are reversals too, but they come hundreds of ms apart and
+don't count as fast ones.
+
+Use the fast spin for bounce and the fast count for accuracy: with
+back-and-forth there is no known right answer, with the fast count there is.
 
 **Pauses and regrips.** Nobody turns a knob a full turn in one grip. Counted
 phases end on K3, not on a timer, so pauses are fine. A reversal that comes
 after at least `pause_ms` (150 ms) without steps starts a *regrip* run. The
 wrong-direction steps in it are reported ("back at regrips") but don't fail the
-phase. Steps per detent and missed/extra steps are computed from the **net**
+phase. Steps per turn and missed/extra steps are computed from the **net**
 movement, so a backtrack that you turn forward again cancels out. A
 wrong-direction step in the middle of a motion is still `WRONG DIR`.
 The thresholds are in one table at the top of `lib/metrics.lua`.
@@ -81,14 +112,23 @@ The thresholds are in one table at the top of `lib/metrics.lua`.
 └── notes.txt     optional notes
 ```
 
-Phase tags are `idle`, `tap` or `<phase>.<knob>` (`cw.2`). A run that you
-quit, or that is interrupted, is saved with `status = "incomplete"`.
+Phase tags are `idle`, `tap` or `<phase>.<knob>` (`cw.2`, `fcount.2`). A run
+that you quit, or that is interrupted, is saved with `status = "incomplete"`.
+
+In SUMMARY, *table* shows the key numbers per encoder (the same metrics as
+COMPARE, each with a one-line explanation), and each phase opens to its whole
+verdict and its numbers: steps, reversals, clicks, gap histogram, what Lua
+received and the latency.
+
+Summaries from an older format are brought up to date when loaded: the
+metrics and verdicts are recomputed from `events.csv`.
 
 Desktop comparison:
 
 ```
 scp -r we@fates.local:dust/data/enc-lab/sessions ./sessions
 python3 tools/compare.py --list sessions
+python3 tools/compare.py --show sessions/<id>                # one session's table
 python3 tools/compare.py sessions/<before> sessions/<after> -v
 ```
 
