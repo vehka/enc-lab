@@ -62,8 +62,8 @@ Every phase records all encoders, so steps on an untouched knob show up too.
 | idle | hands off for 60/120/300 s | true drift: any step fails |
 | touch | rest a finger on E*n* and wiggle without turning (15 s) | drift from mechanical play |
 | cw / ccw | mark E*n*, turn it exactly one full turn, slowly, then K3 | steps per turn (ccw checked against cw), wrong-direction steps |
-| slow | one detent per blink, then K3 | reversals inside a detent |
-| fast | spin E*n* fast both ways (10 s) | bounce: clean clicks % |
+| slow | turn about 1/4 turn as slowly and steadily as you can, then K3 | flicker while a contact sits on its edge |
+| fast | spin E*n* fast both ways (10 s) | bounce: clean steps % |
 | fast count | mark E*n*, spin it fast clockwise exactly *T* turns, then K3 | missed/extra steps at speed |
 | tap | tap the case near the encoders (10 s) | contact chatter from vibration |
 
@@ -71,23 +71,28 @@ The quick protocol runs idle, cw, ccw, fast and fast count. The full protocol
 runs all eight phases. *T* (fast count turns, default 2) and `bounce_ms` are
 params.
 
-**Turns, not detents.** Counted phases ask for full turns against a mark on
-the knob, never for a number of detents, and the screen shows no step target:
+**Turns, not detents.** Some encoders have detents (clicks), others are
+completely smooth (the fates units this was built on). Counted phases ask
+for full turns against a mark on the knob, never for a number of detents, so
+the protocol works the same for both, and the screen shows no step target:
 stop at the mark, not at a number. The slow cw turn measures the knob's steps
 per turn (about 40 on the fates). The ccw turn is checked against cw, and the
 fast count against *T* × the slow steps per turn, with a tolerance of 5% (at
 least 2 steps) for overshooting the mark.
 
-**Clicks.** A click is one real step of the encoder, in either direction:
-one contact transition, which on the fates is half a detent (about 20
-detents and 40 steps per turn). Every event of one click (the real step plus
-any contact chatter) comes in a burst; at least 2 ms of quiet separates two
-clicks. A healthy encoder gives
-exactly one event per click. The fast spin's headline is **clean clicks %**:
-the share of clicks that produced exactly one event. Being a share, it doesn't
-depend on how fast or how long you spun, so before and after runs compare
-fairly. Events per click and the worst click show how bad the bad ones were.
-Below 90% clean the verdict is BOUNCE, below 99% CHATTER.
+**Steps and events.** An *event* is one report from the kernel (+1 or −1).
+A *step* is one real contact transition of the encoder (on a detented
+encoder, one or more per detent). Every event of one step (the real step
+plus any contact chatter) comes in a burst; at least 2 ms of quiet separates
+two steps. A healthy encoder gives exactly one event per step. The fast
+spin's headline is **clean steps %**: the share of steps that produced
+exactly one event. Being a share, it doesn't depend on how fast or how long
+you spun, so before and after runs compare fairly. Events per step and the
+worst step show how bad the bad ones were. Below 90% clean the verdict is
+BOUNCE, below 99% CHATTER.
+
+A smooth encoder can come to rest exactly on a contact edge, so idle, touch
+and tap (the full protocol) are worth running on those.
 
 A direction change is a *reversal* (`rev`). In the fast spin your own
 back-and-forth turns are reversals too, but they come hundreds of ms apart and
@@ -119,7 +124,7 @@ that you quit, or that is interrupted, is saved with `status = "incomplete"`.
 
 In SUMMARY, *table* shows the key numbers per encoder (the same metrics as
 COMPARE, each with a one-line explanation), and each phase opens to its whole
-verdict and its numbers: steps, reversals, clicks, gap histogram, what Lua
+verdict and its numbers: events, reversals, steps, gap histogram, what Lua
 received and the latency.
 
 Summaries from an older format are brought up to date when loaded: the

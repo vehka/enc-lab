@@ -24,12 +24,12 @@ M.thresholds = {
   -- a hand changing grip (about every half turn) often nudges the knob back.
   -- Those steps are reported but don't fail a counted turn.
   pause_ms = 150,
-  -- clicks: one click is one real step of the encoder (one contact
-  -- transition; on the fates half a detent). The events of one
-  -- click (the real step plus any contact chatter) come in a burst; a quiet
-  -- gap of at least click_gap_ms separates two clicks.
+  -- real steps: one contact transition of the encoder. Its events (the
+  -- step plus any contact chatter) come in a burst; a quiet gap of at least
+  -- click_gap_ms separates two steps. A clean step is exactly one event.
+  -- (Stored under the field names clicks/clean/worst for compatibility.)
   click_gap_ms = 2,
-  clean_fail = 0.90,   -- fast spin: fewer than 90% clean clicks = BOUNCE
+  clean_fail = 0.90,   -- fast spin: fewer than 90% clean steps = BOUNCE
   clean_warn = 0.99,   -- fewer than 99% = warn
 }
 
@@ -123,13 +123,13 @@ function M.compute(events, bounce_us, n_knobs, pause_us, click_gap_us)
   return out
 end
 
---- Share of clicks that produced exactly one event (nil without clicks).
+--- Share of real steps (bursts) that produced exactly one event (nil without any).
 function M.clean_ratio(m)
   if not m or (m.clicks or 0) == 0 then return nil end
   return m.clean / m.clicks
 end
 
---- Events per click (nil without clicks).
+--- Events per real step (nil without any).
 function M.events_per_click(m)
   if not m or (m.clicks or 0) == 0 then return nil end
   return m.events / m.clicks
@@ -195,7 +195,7 @@ end
 
 --- Derived per-knob numbers for one phase.
 -- @param layers {kernel = knob->metrics or nil, norns = knob->metrics}
--- @param opts {detents = detents asked for, kind = phase kind, dir = +1/-1,
+-- @param opts {kind = phase kind, dir = +1/-1,
 --   lat = latency table, turns = full turns asked for (counted phases),
 --   expected = knob -> expected net steps (optional)}
 function M.derive(layers, opts)
@@ -219,7 +219,7 @@ function M.derive(layers, opts)
       d.wrong_regrip = wrong_regrip        -- of those, after a pause
       d.wrong_other = wrong - wrong_regrip -- mid-motion: contact trouble
       -- expected steps come from an earlier phase (ccw: the cw turn; fast
-      -- count: the slow turns), not from an assumed detent count
+      -- count: the slow turns), not from an assumed steps per turn
       local expected = opts.expected and opts.expected[k]
       if expected then
         d.expected = expected
@@ -315,7 +315,7 @@ function M.verdict(kind, target, m, derived, th)
       end
       local cr = M.clean_ratio(t)
       if cr then
-        table.insert(lines, string.format('%d clicks, %d%% clean, worst %d ev',
+        table.insert(lines, string.format('%d steps, %d%% clean, worst %d ev',
           t.clicks, math.floor(cr * 100 + 0.5), t.worst))
       end
     elseif kind == 'fcount' then
@@ -332,13 +332,13 @@ function M.verdict(kind, target, m, derived, th)
         word = 'CHATTER'; raise('warn')
       end
       if d.expected then
-        table.insert(lines, string.format('E%d: %d steps, %d expected - %s',
+        table.insert(lines, string.format('E%d: net %d, %d expected - %s',
           target, d.net or 0, d.expected, word))
         local pct = d.expected ~= 0 and string.format(' (%+d%%)',
           math.floor(d.error / d.expected * 100 + 0.5)) or ''
         table.insert(lines, string.format('%+d steps%s, %s turns', d.error, pct, fmt_num(d.turns)))
       else
-        table.insert(lines, string.format('E%d: %d steps - %s', target, d.net or 0, word))
+        table.insert(lines, string.format('E%d: net %d - %s', target, d.net or 0, word))
         table.insert(lines, 'no slow turn of E' .. target .. ' to compare')
       end
       if (d.wrong_other or 0) > 0 then
@@ -346,7 +346,7 @@ function M.verdict(kind, target, m, derived, th)
       end
       local cr = M.clean_ratio(t)
       if cr then
-        table.insert(lines, string.format('%d clicks, %d%% clean, worst %d ev',
+        table.insert(lines, string.format('%d steps, %d%% clean, worst %d ev',
           t.clicks, math.floor(cr * 100 + 0.5), t.worst))
       end
     elseif kind == 'slow' then
@@ -360,13 +360,13 @@ function M.verdict(kind, target, m, derived, th)
     elseif kind == 'fast' then
       local word = 'OK'
       local cr = M.clean_ratio(t)
-      if not cr then word = 'NO CLICKS'; raise('fail')
+      if not cr then word = 'NO STEPS'; raise('fail')
       elseif cr < th.clean_fail then word = 'BOUNCE'; raise('fail')
       elseif cr < th.clean_warn or t.fast_rev > th.fast_rev then word = 'CHATTER'; raise('warn') end
-      table.insert(lines, string.format('E%d: %s%% clean clicks - %s', target,
+      table.insert(lines, string.format('E%d: %s%% clean steps - %s', target,
         cr and tostring(math.floor(cr * 100 + 0.5)) or '-', word))
       if cr then
-        table.insert(lines, string.format('%d clicks, %.1f ev/click, worst %d',
+        table.insert(lines, string.format('%d steps, %.1f ev/step, worst %d',
           t.clicks, M.events_per_click(t), t.worst))
       end
       local mg = '-'
@@ -447,10 +447,10 @@ function M.describe(p, n_knobs)
       table.insert(lines, string.format('rev %d: %d fast, %d paused', m.rev, m.fast_rev, m.paused_rev or 0))
       table.insert(lines, 'min gap ' .. fmt_gap(m.min_gap_us))
       if (m.clicks or 0) > 0 then
-        table.insert(lines, string.format('%d clicks, %d%% clean', m.clicks,
+        table.insert(lines, string.format('%d real steps, %d%% clean', m.clicks,
           math.floor(M.clean_ratio(m) * 100 + 0.5)))
-        table.insert(lines, string.format('%.1f ev/click, worst %d', M.events_per_click(m), m.worst))
-        table.insert(lines, string.format('clicks net~=1: %d', m.bad_net or 0))
+        table.insert(lines, string.format('%.1f ev/step, worst %d', M.events_per_click(m), m.worst))
+        table.insert(lines, string.format('steps net~=1: %d', m.bad_net or 0))
       end
       if m.hist then
         local h = {}

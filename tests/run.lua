@@ -81,7 +81,7 @@ do -- bounce burst: + - + within 2 ms
   eq('bounce worst', m[1].worst, 3)
   local v = metrics.verdict('fast', 1, m, {})
   eq('bounce verdict', v.level, 'fail')
-  check('bounce word', v.lines[1]:find('50%% clean clicks %- BOUNCE'), v.lines[1])
+  check('bounce word', v.lines[1]:find('50%% clean steps %- BOUNCE'), v.lines[1])
 end
 
 do -- clicks: bursts separated by >= 2 ms of quiet; chatter inside one burst
@@ -104,7 +104,7 @@ do -- clicks: bursts separated by >= 2 ms of quiet; chatter inside one burst
   eq('silent knob no clicks', metrics.clean_ratio(m[1]), nil)
   local v = metrics.verdict('fast', 2, m, {})
   eq('90% clean is chatter (warn)', v.level, 'warn')
-  check('ev/click line', v.lines[2]:find('100 clicks, 1.4 ev/click, worst 5'), v.lines[2])
+  check('ev/click line', v.lines[2]:find('100 steps, 1.4 ev/step, worst 5'), v.lines[2])
   -- slow clean turn: every click clean
   local c = metrics.compute(clean_turn(1, 20, 1), 10 * MS, 1)
   -- this fixture has 2 steps 5 ms apart per detent: 5 ms of quiet makes them 2 clicks
@@ -232,7 +232,7 @@ do -- fast count: judged against turns x the slow steps per turn
   local v, d = judge(spin(81), 80)
   eq('fcount within tolerance', v.level, 'ok')
   eq('fcount error', d[1].error, 1)
-  check('fcount line', v.lines[1]:find('E1: 81 steps, 80 expected %- OK'), v.lines[1])
+  check('fcount line', v.lines[1]:find('E1: net 81, 80 expected %- OK'), v.lines[1])
   check('fcount pct', has(v.lines, '%+1 steps %(%+1%%%), 2 turns'), table.concat(v.lines, '|'))
   eq('tolerance 80', metrics.fcount_tolerance(80), 4)
   eq('tolerance 20', metrics.fcount_tolerance(20), 2)
@@ -409,7 +409,7 @@ do
   eq('migrated format', up.meta.format, session.FORMAT)
   eq('migrated clicks', up.phases['fast.1'].layers.kernel[1].clicks, 4)
   eq('migrated clean', up.phases['fast.1'].layers.kernel[1].clean, 3)
-  check('migrated verdict', up.phases['fast.1'].verdict.lines[1]:find('75%% clean clicks'),
+  check('migrated verdict', up.phases['fast.1'].verdict.lines[1]:find('75%% clean steps'),
     up.phases['fast.1'].verdict.lines[1])
   check('migration noted', up.meta.migrated)
 
@@ -458,14 +458,14 @@ do
   eq('table silent knob', t.rows[1].values[2], nil)
 
   local lines = metrics.describe(a.phases['fast.1'], 2)
-  check('describe verdict', lines[1]:find('E1: 60%% clean clicks %- BOUNCE'), lines[1])
-  check('describe clicks', has(lines, '10 clicks, 60%% clean'), table.concat(lines, '|'))
+  check('describe verdict', lines[1]:find('E1: 60%% clean steps %- BOUNCE'), lines[1])
+  check('describe clicks', has(lines, '10 real steps, 60%% clean'), table.concat(lines, '|'))
   check('describe lua', has(lines, 'Lua: 1 ev'), table.concat(lines, '|'))
   local idle_lines = metrics.describe(a.phases['idle'], 2)
   check('describe idle lists moving knobs only', has(idle_lines, 'E1 kernel') and not has(idle_lines, 'E2 kernel'),
     table.concat(idle_lines, '|'))
   local fl = metrics.describe(a.phases['fcount.1'], 2)
-  check('describe fcount', has(fl, 'E1: 43 steps, 40 expected %- EXTRA'), table.concat(fl, '|'))
+  check('describe fcount', has(fl, 'E1: net 43, 40 expected %- EXTRA'), table.concat(fl, '|'))
 end
 
 print(string.format('%d passed, %d failed', passed, failed))

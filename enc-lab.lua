@@ -104,7 +104,7 @@ local function set_page(p)
   dirty = true
 end
 
--- encoders move menus one item per detent-ish (2 steps), not per step
+-- encoders move menus one item per 2 steps (~1/20 turn), not per step
 local function nav_delta(n, d)
   nav_acc[n] = nav_acc[n] + d
   local moves = 0

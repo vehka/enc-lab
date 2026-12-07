@@ -77,24 +77,24 @@ end
 -- 'zero' (closer to 0); default lower is better. info: not a score.
 M.metrics = {
   {id = 'clean', label = 'clean %', kind = 'higher', fmt = '%.0f',
-    help = 'fast spin: clicks that gave exactly one event',
+    help = 'fast spin: real steps that gave exactly one event',
     get = function(s, k)
       local c = clicks(s, 'fast', k)
       return c and c.clean / c.clicks * 100
     end},
-  {id = 'epc', label = 'ev/click', fmt = '%.1f',
-    help = 'fast spin: kernel events per click (1 is perfect)',
+  {id = 'epc', label = 'ev/step', fmt = '%.1f',
+    help = 'fast spin: kernel events per real step (1 is perfect)',
     get = function(s, k)
       local c = clicks(s, 'fast', k)
       return c and c.events / c.clicks
     end},
   {id = 'worst', label = 'worst', fmt = '%d',
-    help = 'fast spin: most events in one click',
+    help = 'fast spin: most events in one real step',
     get = function(s, k)
       local c = clicks(s, 'fast', k)
       return c and c.worst
     end},
-  {id = 'clicks', label = 'clicks', fmt = '%d', info = true,
+  {id = 'clicks', label = 'steps', fmt = '%d', info = true,
     help = 'fast spin: real steps (how much you spun, not a score)',
     get = function(s, k)
       local c = clicks(s, 'fast', k)
@@ -125,7 +125,7 @@ M.metrics = {
       return n > 0 and total / n or nil
     end},
   {id = 'spd', label = 'st/det', kind = 'closeness',
-    help = 'slow count: steps per detent (older sessions)',
+    help = 'older sessions: steps per counted detent',
     get = function(s, k)
       local n, total = 0, 0
       for _, p in ipairs(counted(s, k)) do
@@ -153,9 +153,9 @@ M.metrics = {
     help = 'touch: steps while wiggling without turning',
     get = function(s, k) return layer_sum(s, 'touch', k, metrics.steps) end},
   {id = 'slow_rev', label = 'slow rev', fmt = '%d',
-    help = 'slow: reversals inside a detent',
+    help = 'slow turn: reversals not after a pause',
     get = function(s, k)
-      -- reversals after a pause are the hand (one detent per blink)
+      -- reversals after a pause are the hand
       return layer_sum(s, 'slow', k, function(m) return m.rev - (m.paused_rev or 0) end)
     end},
   {id = 'tap', label = 'tap st', fmt = '%d',

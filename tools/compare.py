@@ -7,8 +7,8 @@
   python3 tools/compare.py --show sessions/<id> # one session's table
 
 The metrics match the on-device table and COMPARE pages (lib/compare.lua).
-The headline is 'clean %': the share of clicks (real encoder steps) in the fast
-spin that produced exactly one event. '+' means B is better, '-' worse.
+The headline is 'clean %': the share of real encoder steps (contact
+transitions) in the fast spin that produced exactly one event. '+' means B is better, '-' worse.
 Standard library only.
 """
 
@@ -301,11 +301,11 @@ def m_lat(s, k):
 # (id, label, kind, fmt, info, help, get); kind: higher / closeness / zero / None (lower)
 METRICS = [
     ('clean', 'clean %', 'higher', '%.0f', False,
-     'fast spin: clicks that gave exactly one event', m_clean),
-    ('epc', 'ev/click', None, '%.1f', False,
-     'fast spin: kernel events per click (1 is perfect)', m_epc),
-    ('worst', 'worst', None, '%d', False, 'fast spin: most events in one click', m_worst),
-    ('clicks', 'clicks', None, '%d', True,
+     'fast spin: real steps that gave exactly one event', m_clean),
+    ('epc', 'ev/step', None, '%.1f', False,
+     'fast spin: kernel events per real step (1 is perfect)', m_epc),
+    ('worst', 'worst', None, '%d', False, 'fast spin: most events in one real step', m_worst),
+    ('clicks', 'steps', None, '%d', True,
      'fast spin: real steps (how much you spun, not a score)', m_clicks),
     ('lua_rate', 'Lua ev/s', None, '%.0f', False,
      'fast spin: enc() calls per second that scripts received', m_lua_rate),
@@ -313,7 +313,7 @@ METRICS = [
      'fast count: steps minus turns x slow steps/turn',
      lambda s, k: total(derived(p, k, 'error') for p in phases(s, 'fcount', k))),
     ('spt', 'st/turn', None, '%.1f', True, 'slow turns: steps per full turn', m_spt),
-    ('spd', 'st/det', 'closeness', None, False, 'slow count: steps per detent (older sessions)', m_spd),
+    ('spd', 'st/det', 'closeness', None, False, 'older sessions: steps per counted detent', m_spd),
     ('count_err', 'ccw-cw', 'zero', '%+d', False, 'slow turns: ccw steps minus cw steps',
      lambda s, k: total(derived(p, k, 'error') for p in counted(s, k))),
     ('wrong', 'wrong dir', None, '%d', False, 'slow turns: wrong-direction steps mid-turn', m_wrong),
@@ -321,7 +321,7 @@ METRICS = [
      lambda s, k: layer_sum(s, 'idle', k, steps)),
     ('touch', 'touch st', None, '%d', False, 'touch: steps while wiggling without turning',
      lambda s, k: layer_sum(s, 'touch', k, steps)),
-    ('slow_rev', 'slow rev', None, '%d', False, 'slow: reversals inside a detent',
+    ('slow_rev', 'slow rev', None, '%d', False, 'slow turn: reversals not after a pause',
      lambda s, k: layer_sum(s, 'slow', k, lambda m: m.get('rev', 0) - m.get('paused_rev', 0))),
     ('tap', 'tap st', None, '%d', False, 'tap: steps from tapping the case',
      lambda s, k: layer_sum(s, 'tap', k, steps)),
