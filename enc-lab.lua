@@ -544,7 +544,12 @@ function key(n, z)
       end
     end
   elseif p == 'detail' then
-    if n == 2 then set_page('summary') end
+    local dt = app.detail
+    if n == 2 then
+      if dt.popup then dt.popup = false else set_page('summary') end
+    elseif n == 3 and dt.table then
+      dt.popup = not dt.popup
+    end
   elseif p == 'compare' then
     if n == 2 then set_page('sessions') end
   end

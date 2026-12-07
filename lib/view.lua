@@ -271,7 +271,7 @@ V.wrap = wrap
 local function detail_table(app)
   local dt = app.detail
   local t = dt.table
-  header(trunc(dt.title, 100), 'table')
+  header(trunc(dt.title, 80), dt.popup and 'K3 close' or 'K3 more')
   local n = t.n_knobs
   local col_w = math.floor((128 - 44) / math.max(1, n))
   for k = 1, n do
@@ -289,7 +289,23 @@ local function detail_table(app)
     end
   end
   local r = t.rows[first]
-  if r then text(0, 63, trunc(r.help, 128), 4) end
+  if not r then return end
+  if dt.popup then
+    -- the top row's whole description, over the table
+    local lines = wrap(r.help, 118)
+    local h = 13 + #lines * 8
+    local y0 = math.max(11, 62 - h)
+    screen.level(0)
+    screen.rect(0, y0 - 1, 128, h + 2)
+    screen.fill()
+    screen.level(8)
+    screen.rect(1.5, y0 + 0.5, 125, h - 1)
+    screen.stroke()
+    text(5, y0 + 8, r.label, 15)
+    for i, l in ipairs(lines) do text(5, y0 + 8 + i * 8, l, 15) end
+  else
+    text(0, 63, trunc(r.help, 128), 4)
+  end
 end
 
 function V.detail(app)

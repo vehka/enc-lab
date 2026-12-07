@@ -123,7 +123,7 @@ Phase tags are `idle`, `tap` or `<phase>.<knob>` (`cw.2`, `fcount.2`). A run
 that you quit, or that is interrupted, is saved with `status = "incomplete"`.
 
 In SUMMARY, *table* shows the key numbers per encoder (the same metrics as
-COMPARE, each with a one-line explanation), and each phase opens to its whole
+COMPARE; the bottom line explains the top row, K3 shows it in full), and each phase opens to its whole
 verdict and its numbers: events, reversals, steps, gap histogram, what Lua
 received and the latency.
 
