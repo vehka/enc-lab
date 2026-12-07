@@ -24,7 +24,8 @@ M.thresholds = {
   -- a hand changing grip (about every half turn) often nudges the knob back.
   -- Those steps are reported but don't fail a counted turn.
   pause_ms = 150,
-  -- clicks: one click is the knob passing one detent. The events of one
+  -- clicks: one click is one real step of the encoder (one contact
+  -- transition; on the fates half a detent). The events of one
   -- click (the real step plus any contact chatter) come in a burst; a quiet
   -- gap of at least click_gap_ms separates two clicks.
   click_gap_ms = 2,

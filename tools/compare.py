@@ -7,7 +7,7 @@
   python3 tools/compare.py --show sessions/<id> # one session's table
 
 The metrics match the on-device table and COMPARE pages (lib/compare.lua).
-The headline is 'clean %': the share of clicks (detents passed) in the fast
+The headline is 'clean %': the share of clicks (real encoder steps) in the fast
 spin that produced exactly one event. '+' means B is better, '-' worse.
 Standard library only.
 """
@@ -306,7 +306,7 @@ METRICS = [
      'fast spin: kernel events per click (1 is perfect)', m_epc),
     ('worst', 'worst', None, '%d', False, 'fast spin: most events in one click', m_worst),
     ('clicks', 'clicks', None, '%d', True,
-     'fast spin: clicks crossed (how much you spun, not a score)', m_clicks),
+     'fast spin: real steps (how much you spun, not a score)', m_clicks),
     ('lua_rate', 'Lua ev/s', None, '%.0f', False,
      'fast spin: enc() calls per second that scripts received', m_lua_rate),
     ('fcount', 'fcount err', 'zero', '%+d', False,

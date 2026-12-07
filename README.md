@@ -78,9 +78,11 @@ per turn (about 40 on the fates). The ccw turn is checked against cw, and the
 fast count against *T* × the slow steps per turn, with a tolerance of 5% (at
 least 2 steps) for overshooting the mark.
 
-**Clicks.** A click is the knob passing one detent, in either direction.
-Every event of one click (the real step plus any contact chatter) comes in a
-burst; at least 2 ms of quiet separates two clicks. A healthy encoder gives
+**Clicks.** A click is one real step of the encoder, in either direction:
+one contact transition, which on the fates is half a detent (about 20
+detents and 40 steps per turn). Every event of one click (the real step plus
+any contact chatter) comes in a burst; at least 2 ms of quiet separates two
+clicks. A healthy encoder gives
 exactly one event per click. The fast spin's headline is **clean clicks %**:
 the share of clicks that produced exactly one event. Being a share, it doesn't
 depend on how fast or how long you spun, so before and after runs compare
@@ -169,3 +171,7 @@ out.
 
 Device-side Python must run on 3.7 (buster) and 3.9 (bullseye) with only the
 standard library.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

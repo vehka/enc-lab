@@ -95,7 +95,7 @@ M.metrics = {
       return c and c.worst
     end},
   {id = 'clicks', label = 'clicks', fmt = '%d', info = true,
-    help = 'fast spin: clicks crossed (how much you spun, not a score)',
+    help = 'fast spin: real steps (how much you spun, not a score)',
     get = function(s, k)
       local c = clicks(s, 'fast', k)
       return c and c.clicks
